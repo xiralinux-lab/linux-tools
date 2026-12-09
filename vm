@@ -1,0 +1,31 @@
+#!/bin/sh
+# Pretend PC. Usage:
+#   vm try FILE.iso        boot an ISO, no disk: nothing is kept
+#   vm install FILE.iso    boot an ISO with the bench disk, to install on it
+#   vm run                 boot the bench disk, changes are kept
+#   vm safe                boot the bench disk, changes are thrown away at shutdown
+# Another disk: BENCH=xira vm run. Disks live in ~/qemu_files if that folder exists, else ~/vms.
+# Mouse: usb-tablet = moves in and out freely. If ever stuck: Ctrl+Alt+G.
+# Short screens (under 900 px, e.g. the OptiPlex 1360x768): menu bar hidden. Ctrl+Alt+M shows it, Ctrl+Alt+F = full screen.
+D=$HOME/vms; [ -d "$HOME/qemu_files" ] && D=$HOME/qemu_files; DISK=$D/${BENCH:-debian}.qcow2; Q=${QEMU:-qemu-system-x86_64}
+die() { echo "STOP: $*"; exit 1; }
+SH=$(xrandr 2>/dev/null | sed -n 's/.*current [0-9]* x \([0-9]*\).*/\1/p')
+[ "${SH:-900}" -lt 900 ] && MB=,show-menubar=off || MB=
+run() {
+  exec "$Q" -name "${BENCH:-debian}" -enable-kvm -cpu host -smp 4 -m 4G \
+    -device qemu-xhci -device usb-tablet -device VGA,xres=1280,yres=720 \
+    -display "${VMDISPLAY:-gtk,zoom-to-fit=on,show-cursor=on$MB}" \
+    -nic user,model=virtio-net-pci $VMEXTRA "$@"
+}
+case $1 in try|install|run|safe) command -v "$Q" >/dev/null || die "QEMU is not installed (see the guide, part 1)" ;; esac
+case $1 in
+  try) [ -f "$2" ] || die "no ISO: $2"; run -cdrom "$2" -boot d ;;
+  install) [ -f "$2" ] || die "no ISO: $2"; mkdir -p "$D"
+    [ -f "$DISK" ] && die "$DISK exists. Use run, or move it away first"
+    "${QIMG:-qemu-img}" create -f qcow2 "$DISK" 40G || exit 1
+    run -drive file="$DISK",if=virtio -cdrom "$2" -boot order=c,once=d ;;
+  run|safe) [ -f "$DISK" ] || die "no disk yet: $DISK (use install)"
+    [ "$1" = safe ] && s=-snapshot || s=
+    run $s -drive file="$DISK",if=virtio ;;
+  *) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

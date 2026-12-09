@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# temps_view [file.csv]: turn a temps_record CSV into a colour-coded HTML table and open it.
+f=${1:-$(ls -t "$HOME"/temps_*.csv | head -1)}
+out="${f%.csv}.html"
+awk -F, '
+NR==1 {next}
+{ if(!($1 in seen)){seen[$1]=1; t[++nt]=$1}
+  if(!($2 in sk)){sk[$2]=1; s[++ns]=$2}
+  v[$1,$2]=$3 }
+function col(x){ return x>=85?"#e5484d":x>=75?"#f5a524":x>=60?"#f7d87a":x>=45?"#e3f0d0":"#ffffff" }
+END{
+ print "<!DOCTYPE html><meta charset=utf-8><title>Temperatures</title>"
+ print "<style>body{font:14px sans-serif;margin:20px}table{border-collapse:collapse}th,td{border:1px solid #ccc;padding:3px 8px;text-align:right}th{background:#eee;position:sticky;top:0}</style>"
+ print "<h2>CPU temperatures (&deg;C)</h2><p>Colours: white &lt;45, green 45+, yellow 60+, orange 75+, red 85+</p><table><tr><th>Time</th>"
+ for(j=1;j<=ns;j++){n=s[j]; sub(/^coretemp-isa-0000\//,"CPU ",n); sub(/-acpi-0\//," ",n); sub(/-pci-/," ",n); sub(/_virtual-0/,"",n); gsub(/\//," ",n); printf "<th>%s</th>",n}
+ print "</tr>"
+ for(i=1;i<=nt;i++){printf "<tr><td>%s</td>",t[i]; for(j=1;j<=ns;j++){x=v[t[i],s[j]]; printf "<td style=\"background:%s\">%.1f</td>",col(x),x} print "</tr>"}
+ print "</table>"
+}' "$f" > "$out"
+echo "$out"
+xdg-open "$out" >/dev/null 2>&1 &
