@@ -21,8 +21,6 @@ Each script's first lines explain its usage. A full guide for each is linked bel
 | [`vm`](vm) | A short QEMU/KVM wrapper: boot an ISO with nothing kept, install to a disk, run it, or run it in safe mode where changes are thrown away. [Guide](https://xiralinux.pages.dev/code/vm/) |
 | [`gui-apps`](gui-apps) | List the GUI apps you installed yourself on Debian / Ubuntu (not the OS defaults), using apt-mark showmanual and .desktop launchers. [Guide](https://xiralinux.pages.dev/code/gui-apps/) |
 | [`rec-gui`](rec-gui) | A no-frills Linux screen recorder with sound: ffmpeg + yad, one click to record, run it again to stop. H.264 video, lossless FLAC audio. [Guide](https://xiralinux.pages.dev/code/rec-gui/) |
-| [`speak`](speak) | Offline text to speech on Linux: turn a text file into a polished MP3 with Piper, with voice choice and optional pitch drop. [Guide](https://xiralinux.pages.dev/code/speak/) |
-| [`speak-gui`](speak-gui) | A small yad window for Piper text to speech on Linux: type or paste text, play it, pick a voice, save as MP3. [Guide](https://xiralinux.pages.dev/code/speak-gui/) |
 | [`security-checkup`](security-checkup) | A plain-English security checkup for Debian, Ubuntu and Mint: updates, open ports, SSH, logins, accounts, startup items and devices on your network. Flags anything new since last time. [Guide](security-checkup.md) |
 
 More: [xiralinux on SourceForge](https://sourceforge.net/projects/xiralinux/) · [Linux Labs on YouTube](https://www.youtube.com/@linux_labs)
