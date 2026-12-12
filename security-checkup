@@ -1,0 +1,192 @@
+#!/bin/bash
+# security-checkup - plain-English security checkup for this PC.
+# Read-only except: refreshes apt's package list (apt-get update) and keeps
+# its own notes in ~/.local/share/security-checkup/ to spot what's NEW since last time.
+#   security-checkup            run the checkup
+#   security-checkup --accept   the current state is fine: make it the new "normal"
+# For Debian-based systems (Debian, Ubuntu, Mint): uses apt and sudo.
+# What each check means and why: security-checkup.md
+
+DIR="$HOME/.local/share/security-checkup"
+BASE="$DIR/baseline"; NOW="$DIR/now"; REPORTS="$DIR/reports"
+mkdir -p "$BASE" "$NOW" "$REPORTS"
+REPORT="$REPORTS/$(hostname)-$(date +%F-%H%M).txt"
+
+G=$'\e[1;32m'; Y=$'\e[1;33m'; R=$'\e[1;31m'; B=$'\e[1m'; N=$'\e[0m'
+WARNS=0; NOTES=0
+ok()   { echo "  ${G}OK${N}    $*"; }
+note() { echo "  ${Y}NOTE${N}  $*"; NOTES=$((NOTES+1)); }
+warn() { echo "  ${R}WARN${N}  $*"; WARNS=$((WARNS+1)); }
+info() { echo "        $*"; }
+head_() { echo; echo "${B}== $* ==${N}"; }
+
+# compare a "now" list with the baseline; print what's new / gone
+compare() {   # $1 = name, $2 = what the items are called
+  local f="$1"
+  if [ ! -f "$BASE/$f" ]; then cp "$NOW/$f" "$BASE/$f"; info "(first run: saved as normal)"; return; fi
+  local new gone
+  new=$(comm -13 <(sort -u "$BASE/$f") <(sort -u "$NOW/$f"))
+  gone=$(comm -23 <(sort -u "$BASE/$f") <(sort -u "$NOW/$f"))
+  if [ -n "$new" ]; then
+    warn "NEW $2 since last accepted checkup:"
+    while IFS= read -r l; do info "+ $l"; done <<< "$new"
+  fi
+  if [ -n "$gone" ]; then
+    note "$2 gone since last accepted checkup:"
+    while IFS= read -r l; do info "- $l"; done <<< "$gone"
+  fi
+  [ -z "$new$gone" ] && ok "No change in $2 since last accepted checkup."
+}
+
+if [ "${1:-}" = "--accept" ]; then
+  [ -n "$(ls -A "$NOW" 2>/dev/null)" ] || { echo "Run security-checkup first."; exit 1; }
+  cp "$NOW"/* "$BASE"/ && echo "Done: the last checkup is now the 'normal' to compare against."
+  exit 0
+fi
+
+echo "Some checks need sudo (they only read; nothing is changed)."
+sudo -v || { echo "No sudo, stopping."; exit 1; }
+
+{
+echo "${B}Security checkup: $(hostname), $(date '+%Y-%m-%d %H:%M')${N}"
+
+# ---------------------------------------------------------------- 1
+head_ "1. Updates"
+sudo apt-get update -qq >/dev/null 2>&1 || note "Could not refresh the package list (no internet?)."
+UPG=$(apt list --upgradable 2>/dev/null | grep -c /)
+SEC=$(apt list --upgradable 2>/dev/null | grep -c -- '-security')
+if [ "$UPG" -eq 0 ]; then ok "Everything is up to date."
+elif [ "$SEC" -gt 0 ]; then warn "$UPG updates waiting, $SEC of them SECURITY fixes. Install soon."
+else note "$UPG updates waiting (none marked security)."; fi
+if dpkg -s unattended-upgrades >/dev/null 2>&1; then ok "Automatic security updates are installed."
+else note "No automatic updates: security fixes only arrive when you update by hand."; fi
+RUN=$(uname -r)
+NEWEST=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -1)
+if [ -n "$NEWEST" ] && [ "$RUN" != "$NEWEST" ]; then
+  note "Running kernel $RUN, but $NEWEST is installed: reboot to use the newer one."
+else ok "Running the newest installed kernel ($RUN)."; fi
+
+# ---------------------------------------------------------------- 2
+head_ "2. Open doors (ports other machines can reach)"
+port_name() {
+  case "$1/$2" in
+    tcp/22) echo "SSH (remote login)";; udp/5353) echo "network discovery (avahi)";;
+    udp/123) echo "clock sync";; udp/68|udp/546) echo "getting an address from the router";;
+    tcp/631|udp/631) echo "printing";; tcp/53|udp/53) echo "DNS";; tcp/80) echo "web server";;
+    tcp/443) echo "web server (https)";; tcp/445|tcp/139) echo "Windows file sharing (Samba)";;
+    tcp/3389) echo "remote desktop";; tcp/5900) echo "VNC remote desktop";;
+    *) echo "unknown: look it up";;
+  esac
+}
+: > "$NOW/ports"
+EPH=$(awk '{print $1}' /proc/sys/net/ipv4/ip_local_port_range)
+for proto in tcp udp; do
+  sudo ss -H -ln --$proto -p 2>/dev/null | while read -r _ _ _ local _ proc; do
+    addr=${local%:*}; port=${local##*:}
+    case "$addr" in 127.*|"[::1]"|*%lo|"[::ffff:127."*) continue;; esac
+    case "$addr" in 0.0.0.0|"[::]"|"*") scope="all networks";; *) scope="$addr";; esac
+    case "$addr" in "[fe80:"*) continue;; esac   # link-local, router chatter
+    # udp in the temporary range = this PC's own outgoing chatter, not a door
+    [ $proto = udp ] && [ "$port" -ge "$EPH" ] && continue
+    prog=$(echo "$proc" | grep -o '"[^"]*"' | head -1 | tr -d '"')
+    echo "$proto/$port ${prog:-?} - $(port_name $proto $port)"
+  done
+done | sort -u > "$NOW/ports"
+if [ -s "$NOW/ports" ]; then
+  info "Reachable from your network:"
+  while IFS= read -r l; do info "  $l"; done < "$NOW/ports"
+else ok "Nothing is reachable from the network."; fi
+grep -q "unknown" "$NOW/ports" && note "A door with no known purpose is open (see list)."
+compare ports "open doors"
+if sudo nft list ruleset 2>/dev/null | grep -q 'hook input'; then ok "A firewall is active."
+else info "No firewall (normal on a home PC behind a router, as long as the door list is short)."; fi
+
+# ---------------------------------------------------------------- 3
+head_ "3. SSH (the remote-login door)"
+if systemctl is-active -q ssh; then
+  CFG=$(sudo sshd -T 2>/dev/null)
+  PW=$(echo "$CFG" | awk '/^passwordauthentication /{print $2}')
+  RL=$(echo "$CFG" | awk '/^permitrootlogin /{print $2}')
+  if [ -z "$CFG" ]; then note "Could not read the SSH settings."; else
+  [ "$PW" = "no" ] && ok "Password login is OFF: only machines with a key get in." \
+                   || note "Password login is ON: anyone on your network can try guessing your password. Keys only is safer."
+  case "$RL" in no|prohibit-password|without-password) ok "Root cannot log in with a password.";;
+    *) warn "Root can log in with a password (PermitRootLogin $RL).";; esac
+  fi
+else ok "SSH is not running."; fi
+: > "$NOW/keys"
+[ -f ~/.ssh/authorized_keys ] && ssh-keygen -lf ~/.ssh/authorized_keys 2>/dev/null \
+  | awk '{c=""; for(i=3;i<NF;i++) c=c $i " "; print c "(" $2 ")"}' > "$NOW/keys"
+info "Keys allowed to log in as you: $(wc -l < "$NOW/keys")"
+while IFS= read -r l; do info "  $l"; done < "$NOW/keys"
+compare keys "login keys"
+
+# ---------------------------------------------------------------- 4
+head_ "4. Logins (last 30 days)"
+FAIL=$(sudo journalctl _COMM=sshd --since "30 days ago" -q --no-pager 2>/dev/null \
+       | grep -cE 'Failed password|Invalid user|authentication failure')
+if [ "$FAIL" -eq 0 ]; then ok "No failed SSH logins."
+elif [ "$FAIL" -lt 10 ]; then note "$FAIL failed SSH logins (a few typos is normal)."
+else warn "$FAIL failed SSH logins: someone may be guessing passwords."
+  sudo journalctl _COMM=sshd --since "30 days ago" -q --no-pager 2>/dev/null \
+    | grep -oE 'from [0-9a-f.:]+' | sort | uniq -c | sort -rn | head -5 | while read -r l; do info "  $l"; done
+fi
+REMOTE=$(last -i -w -n 200 2>/dev/null | awk '$3 ~ /^[0-9]/ && $3 != "0.0.0.0"' | head -10)
+if [ -n "$REMOTE" ]; then info "Latest remote logins (were these you?):"
+  while IFS= read -r l; do info "  $l"; done <<< "$REMOTE"
+else ok "No remote logins recorded."; fi
+
+# ---------------------------------------------------------------- 5
+head_ "5. Accounts"
+awk -F: '$3==0 && $1!="root"{print}' /etc/passwd | grep -q . && warn "An account other than root has root powers (UID 0)!"
+awk -F: '$3>=1000 && $3<65534 && $7 !~ /(nologin|false)$/ {print "user: "$1}' /etc/passwd > "$NOW/accounts"
+getent group sudo | cut -d: -f4 | tr ',' '\n' | grep . | sed 's/^/sudo: /' >> "$NOW/accounts"
+info "People who can log in, and who has sudo:"
+while IFS= read -r l; do info "  $l"; done < "$NOW/accounts"
+compare accounts "accounts"
+
+# ---------------------------------------------------------------- 6
+head_ "6. Things that start by themselves"
+{
+  systemctl list-unit-files --type=service --state=enabled --no-legend 2>/dev/null | awk '{print "system: "$1}'
+  systemctl --user list-unit-files --type=service --state=enabled --no-legend 2>/dev/null | awk '{print "user: "$1}'
+  ls ~/.config/autostart/*.desktop 2>/dev/null | xargs -rn1 basename | sed 's/^/autostart: /'
+  crontab -l 2>/dev/null | grep -vE '^\s*(#|$)' | sed 's/^/my cron: /'
+  ls /etc/cron.d/ 2>/dev/null | grep -v '^\.' | sed 's/^/cron.d: /'
+} > "$NOW/startup"
+info "$(wc -l < "$NOW/startup") items start automatically."
+compare startup "startup items"
+
+# ---------------------------------------------------------------- 7
+head_ "7. Devices on your network"
+DEV=$(ip -4 route | awk '/^default/{print $5; exit}')
+NET=$(ip -4 -o addr show dev "$DEV" 2>/dev/null | awk '{print $4; exit}')
+if command -v nmap >/dev/null && [ -n "$NET" ]; then
+  sudo nmap -sn -n "$NET" 2>/dev/null | awk '/MAC Address/ {mac=$3; $1=$2=$3=""; sub(/^ +/,""); print mac " " $0}' \
+    | sort -u > "$NOW/devices"
+  info "Devices found (MAC address = the device's fixed ID, then maker):"
+  while IFS= read -r l; do info "  $l"; done < "$NOW/devices"
+else
+  ip neigh 2>/dev/null | awk '$5 ~ /:/ {print $5}' | sort -u > "$NOW/devices"
+  info "(nmap not installed: only devices this PC talked to recently are listed)"
+  while IFS= read -r l; do info "  $l"; done < "$NOW/devices"
+  cp "$BASE/devices" "$NOW/devices" 2>/dev/null   # partial list: don't compare
+fi
+command -v nmap >/dev/null && compare devices "devices"
+
+# ---------------------------------------------------------------- 8
+head_ "8. Right now"
+read -r L1 _ < /proc/loadavg
+info "Load: $L1 (with $(nproc) cores; above $(nproc) means busy)"
+info "Busiest programs:"
+ps -eo pcpu=,user=,comm= --sort=-pcpu | head -5 | while read -r c u p; do info "  $c% $p ($u)"; done
+
+# ---------------------------------------------------------------- done
+echo
+if [ $WARNS -gt 0 ]; then echo "${R}Result: $WARNS warning(s), $NOTES note(s). Read the report closely.${N}"
+elif [ $NOTES -gt 0 ]; then echo "${Y}Result: no warnings, $NOTES note(s) worth a look.${N}"
+else echo "${G}Result: all clear.${N}"; fi
+echo "If every NEW item above is something you did, run:  security-checkup --accept"
+} 2>&1 | tee >(sed 's/\x1b\[[0-9;]*m//g' > "$REPORT")
+sleep 0.3
+echo "Report saved: $REPORT"
