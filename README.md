@@ -23,4 +23,4 @@ Each script's first lines explain its usage. A full guide for each is linked bel
 | [`rec-gui`](rec-gui) | A no-frills Linux screen recorder with sound: ffmpeg + yad, one click to record, run it again to stop. H.264 video, lossless FLAC audio. [Guide](https://xiralinux.pages.dev/code/rec-gui/) |
 | [`security-checkup`](security-checkup) | A plain-English security checkup for Debian, Ubuntu and Mint: updates, open ports, SSH, logins, accounts, startup items and devices on your network. Flags anything new since last time. [Guide](security-checkup.md) |
 
-More: [xiralinux on SourceForge](https://sourceforge.net/projects/xiralinux/) · [xiralinux on YouTube](https://www.youtube.com/@xiralinux1)
+More: [xiralinux on SourceForge](https://sourceforge.net/projects/xiralinux/)
